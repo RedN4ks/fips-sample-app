@@ -1,0 +1,14 @@
+# TomEE + ActiveMQ TLS sample — session notes (2026-08-11)
+
+Built a complete minimal Jakarta EE 10 sample reproducing a company-specific TomEE/ActiveMQ secured JMS configuration model (delivered as tomee-activemq-tls-sample.zip in the session conversation).
+
+Key decisions, for future sessions:
+
+- **TomEE 10.1.5** (latest 10.1.x, released 2026-05-22), Docker image `tomee:10.1.5-plus` — "plus" is required because it ships the ActiveMQ resource adapter; webprofile/microprofile do not.
+- **ActiveMQ Classic 6.1.8** via `apache/activemq-classic:6.1.8` (install path /opt/apache-activemq, non-root `activemq` user; image entrypoint writes ACTIVEMQ_CONNECTION_USER/PASSWORD into conf/credentials.properties and sets -Djetty.host=0.0.0.0 for the web console).
+- **tomee.xml preserves the original model verbatim**: `ActiveMQResourceAdapter` (MOMResourceAdapter, empty BrokerXmlConfig, ServerUrl = ${messaging.url}&timeout=4000&initialReconnectDelay=2000, UserName/Password placeholders) → `jakarta.jms.ConnectionFactory` (MOMConnectionFactory, ResourceAdapter link) → `MESSAGE` container (MOMMdbContainer). Plus a `jakarta.jms.Queue` resource (sample.messages).
+- **properties-provider replacement**: the proprietary, company-specific properties provider class is replaced by TomEE's standard substitution — a docker entrypoint appends messaging.url/username/password (from MESSAGING_* env vars) to conf/system.properties, which TomEE loads into system properties before parsing tomee.xml. Truststore goes in via CATALINA_OPTS javax.net.ssl.* flags (properties file used for the URL because it contains & and parentheses).
+- **TLS**: server-auth only. One-shot compose init container (eclipse-temurin:21-jdk) generates dev CA + broker cert (SAN DNS:activemq — hostname verification is on by default) + broker-keystore.p12 (broker sslContext) + truststore.p12 (TomEE JVM) into a shared volume. URL format kept: `failover:(ssl://activemq:61617)?randomize=false&nested.soTimeout=60000&nested.soWriteTimeout=60000`.
+- App: POST /api/messages (ROOT.war, @ApplicationPath("api")), @Resource(name="MOMConnectionFactory") injection, JMSContext publish; optional MDB (IncomingMessageLogger) proves the round trip in logs.
+- Broker auth: simpleAuthenticationPlugin with ${activemq.username}/${activemq.password} from credentials.properties; keystore password via searchSystemEnvironment placeholder ${ACTIVEMQ_SSL_KEYSTORE_PASSWORD}. Credentials must be sed-safe (no / & \) because the image entrypoint substitutes with sed, and only on first container start (marker file) — force-recreate after changing.
+- Verified in-session: Java sources compile (against API stubs; Maven Central is blocked in the sandbox), all XML/YAML/shell validated. Full `mvn clean package` + `docker compose up --build` needs to run on the user's machine.

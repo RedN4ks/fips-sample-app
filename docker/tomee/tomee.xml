@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  TomEE resource configuration, deliberately mirroring the original
+  application's model:
+
+      ActiveMQResourceAdapter (MOMResourceAdapter)
+          -> jakarta.jms.ConnectionFactory (MOMConnectionFactory)
+          -> MESSAGE container for MDBs (MOMMdbContainer)
+
+  The original used a company-specific, proprietary properties provider to
+  resolve these placeholders (configured via a properties-provider attribute
+  referencing an internal class).
+
+  Here that is replaced by TomEE's standard property substitution: every
+  ${...} placeholder below is resolved against JVM system properties, and
+  conf/system.properties (populated at container start from the
+  MESSAGING_URL / MESSAGING_USERNAME / MESSAGING_PASSWORD environment
+  variables by docker/tomee/entrypoint.sh) is loaded into system properties
+  by TomEE before this file is parsed. Structure and semantics are otherwise
+  identical.
+-->
+<tomee>
+
+  <!--
+    The ActiveMQ JCA resource adapter. This owns the physical (TLS) connection
+    to the broker.
+
+    BrokerXmlConfig is intentionally empty: it disables TomEE's embedded
+    ActiveMQ broker so the adapter only connects out to the external one.
+
+    ServerUrl keeps the original pattern: the base failover: URL comes from
+    ${messaging.url} and additional failover parameters are appended here.
+    TLS itself needs no extra settings in this file - the ssl:// scheme inside
+    ${messaging.url} plus the JVM-level truststore
+    (-Djavax.net.ssl.trustStore=...) take care of it.
+  -->
+  <Resource id="MOMResourceAdapter" type="ActiveMQResourceAdapter">
+    BrokerXmlConfig =
+    ServerUrl = ${messaging.url}&amp;timeout=4000&amp;initialReconnectDelay=2000
+    UserName = ${messaging.username}
+    Password = ${messaging.password}
+  </Resource>
+
+  <!--
+    The JMS ConnectionFactory the application sees. It is *linked to the
+    resource adapter above* - application code never constructs an ActiveMQ
+    connection factory itself, it looks this one up via
+    @Resource(name = "MOMConnectionFactory").
+  -->
+  <Resource id="MOMConnectionFactory" type="jakarta.jms.ConnectionFactory">
+    ResourceAdapter = MOMResourceAdapter
+  </Resource>
+
+  <!--
+    The queue the sample publishes to, also exposed via JNDI
+    (@Resource(name = "MessagesQueue")) instead of being created in code.
+  -->
+  <Resource id="MessagesQueue" type="jakarta.jms.Queue">
+    destination = sample.messages
+  </Resource>
+
+  <!--
+    Message-driven bean container bound to the same resource adapter, exactly
+    as in the original configuration. The IncomingMessageLogger MDB is
+    deployed into this container and consumes over the same TLS connection.
+  -->
+  <Container id="MOMMdbContainer" ctype="MESSAGE">
+    ResourceAdapter = MOMResourceAdapter
+  </Container>
+
+</tomee>

@@ -1,0 +1,90 @@
+name: tomee-activemq-tls-sample
+
+# All tunables (broker URL, credentials, store password) live in .env next to
+# this file - nothing is hard-coded in the images or the application source.
+
+services:
+
+  # One-shot init container: generates the dev CA, the broker certificate/
+  # keystore and the client truststore into the shared "certs" volume on first
+  # start (no-op afterwards). Uses a JDK image so both openssl and keytool are
+  # available; nothing needs to be installed on the host.
+  certs:
+    image: eclipse-temurin:21-jdk
+    command: ["bash", "/generate-certs.sh"]
+    environment:
+      CERT_PASSWORD: "${CERT_PASSWORD:-changeit}"
+      BROKER_HOSTNAME: activemq   # must match the broker service name below (certificate SAN)
+    volumes:
+      - ./docker/certs/generate-certs.sh:/generate-certs.sh:ro
+      - certs:/certs
+    networks:
+      - messaging
+
+  activemq:
+    image: apache/activemq-classic:6.1.8
+    depends_on:
+      certs:
+        condition: service_completed_successfully
+    environment:
+      # Consumed by the official image entrypoint, which writes them into
+      # conf/credentials.properties -> referenced by simpleAuthenticationPlugin
+      # in our activemq.xml. Same values the TomEE side uses to authenticate.
+      ACTIVEMQ_CONNECTION_USER: "${MESSAGING_USERNAME:-sample_user}"
+      ACTIVEMQ_CONNECTION_PASSWORD: "${MESSAGING_PASSWORD:-sample_password1}"
+      # Resolved directly by the placeholder configurer in activemq.xml
+      # (searchSystemEnvironment) for the broker keystore.
+      ACTIVEMQ_SSL_KEYSTORE_PASSWORD: "${CERT_PASSWORD:-changeit}"
+    volumes:
+      - ./docker/activemq/activemq.xml:/opt/apache-activemq/conf/activemq.xml:ro
+      - certs:/opt/certs:ro                      # broker-keystore.p12
+      - activemq-data:/opt/apache-activemq/data  # KahaDB persistence
+    ports:
+      # TLS JMS port - published to the host (localhost only) purely for
+      # testing/debugging, e.g. `openssl s_client -connect localhost:61617`.
+      # TomEE reaches the broker over the private network; remove this mapping
+      # if you don't need host access.
+      - "127.0.0.1:61617:61617"
+      # Web console (http://localhost:8161/admin, admin/admin) - debugging only.
+      - "127.0.0.1:8161:8161"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/61617"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+      start_period: 15s
+    networks:
+      - messaging
+
+  tomee:
+    build: .
+    depends_on:
+      certs:
+        condition: service_completed_successfully
+      activemq:
+        condition: service_healthy
+    environment:
+      # ${messaging.url} / ${messaging.username} / ${messaging.password} in
+      # tomee.xml are fed from these via conf/system.properties (entrypoint.sh).
+      # "activemq" resolves to the broker container on the private network.
+      MESSAGING_URL: "${MESSAGING_URL:-failover:(ssl://activemq:61617)?randomize=false&nested.soTimeout=60000&nested.soWriteTimeout=60000}"
+      MESSAGING_USERNAME: "${MESSAGING_USERNAME:-sample_user}"
+      MESSAGING_PASSWORD: "${MESSAGING_PASSWORD:-sample_password1}"
+      # TLS truststore (contains the dev CA) for the TomEE JVM.
+      TRUSTSTORE_PATH: /opt/certs/truststore.p12
+      TRUSTSTORE_PASSWORD: "${CERT_PASSWORD:-changeit}"
+    volumes:
+      - certs:/opt/certs:ro   # truststore.p12
+    ports:
+      - "8080:8080"           # REST API: POST http://localhost:8080/api/messages
+    networks:
+      - messaging
+
+networks:
+  # Private bridge network; containers resolve each other by service name
+  # ("activemq", "tomee").
+  messaging: {}
+
+volumes:
+  certs: {}
+  activemq-data: {}
